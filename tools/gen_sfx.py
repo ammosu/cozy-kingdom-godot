@@ -97,6 +97,67 @@ def rain_loop(seed, dur=8.0, overlap=1.0):
     return [x[i] * (i / ov) + x[m + i] * (1 - i / ov) if i < ov else x[i] for i in range(m)]
 
 
+# ---------- 巡夜點燈 ----------
+def chime(seed, freqs, dur, tau, spacing=0.0):
+    """鐘聲：幾個正弦泛音依序敲響，指數衰減"""
+    r = random.Random(seed); n = int(SR * dur); o = [0.0] * n
+    for k, f in enumerate(freqs):
+        st = int(SR * spacing * k)
+        for part, g in ((1.0, 1.0), (2.01, 0.35), (3.0, 0.12)):
+            ff = f * part * r.uniform(0.997, 1.003)
+            for i in range(st, n):
+                t = (i - st) / SR
+                o[i] += g * math.sin(2 * math.pi * ff * t) * math.exp(-t / tau) * min(1.0, t / 0.004)
+    return o
+
+
+def ember(seed):
+    """燐火被吸收：短促上揚的晶瑩叮聲"""
+    r = random.Random(seed); n = int(SR * 0.22); p = 0.0; o = []
+    f0 = r.uniform(1300, 1500)
+    for i in range(n):
+        t = i / SR
+        p += 2 * math.pi * f0 * (1 + 0.6 * t / 0.22) / SR
+        o.append((math.sin(p) + 0.3 * math.sin(2 * p)) * math.exp(-t / 0.06) * min(1.0, t / 0.003))
+    return o
+
+
+def enemy_death(seed):
+    """骷髏散架：一串乾的骨頭喀啦聲＋低頻落地"""
+    r = random.Random(seed); n = int(SR * 0.9); o = [0.0] * n
+    for _ in range(14):
+        at = int(r.uniform(0, 0.6) * SR); f = r.uniform(700, 2200); a = r.uniform(0.3, 1.0)
+        for j in range(min(1800, n - at)):
+            o[at + j] += a * math.sin(2 * math.pi * f * j / SR) * math.exp(-j / 160) + a * 0.4 * r.uniform(-1, 1) * math.exp(-j / 60)
+    thud = tone(n, 140, 50, 0.12)
+    return mix((o, 1.0), (thud, 0.7))
+
+
+def enemy_windup(seed):
+    """骷髏預備：低沉上滑的嘶聲，提醒玩家要閃"""
+    r = random.Random(seed); n = int(SR * 0.6)
+    b = bandnoise(n, r, lambda t: 300 + 900 * t, 3.0)
+    return [v * min(1.0, (i / n) / 0.7) * (1 - max(0.0, (i / n - 0.85) / 0.15)) for i, v in enumerate(b)]
+
+
+def player_hurt(seed):
+    """玩家被打中：悶響＋短暫的下滑音"""
+    r = random.Random(seed); n = int(SR * 0.35)
+    body = tone(n, r.uniform(320, 360), 120, 0.09)
+    crack = decay(bandnoise(n, r, lambda t: 700, 1.3), 0.03)
+    return mix((body, 1.0), (crack, 0.6))
+
+
+def deny(seed):
+    """不行：兩聲低短的嗡"""
+    n = int(SR * 0.26); o = [0.0] * n
+    for st in (0, int(SR * 0.13)):
+        for i in range(st, min(n, st + int(SR * 0.1))):
+            t = (i - st) / SR
+            o[i] += (math.sin(2 * math.pi * 180 * t) + 0.4 * math.sin(2 * math.pi * 360 * t)) * math.exp(-t / 0.05)
+    return o
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     for i in range(4):
@@ -110,3 +171,12 @@ if __name__ == "__main__":
     for i in range(3):
         save(f"hit_hard_{i}", hit_hard(50 + i), -7)
     save("rain_loop", rain_loop(70), -12, fade_out=False)
+    for i in range(3):
+        save(f"ember_{i}", ember(80 + i), -14)
+    for i in range(2):
+        save(f"enemy_death_{i}", enemy_death(90 + i), -6)
+        save(f"enemy_windup_{i}", enemy_windup(95 + i), -10)
+        save(f"player_hurt_{i}", player_hurt(100 + i), -5)
+    save("lamp_lit_0", chime(110, [523.3, 659.3, 784.0, 1046.5], 2.2, 0.7, 0.09), -6)
+    save("buy_0", chime(111, [880.0, 1318.5], 0.7, 0.25, 0.07), -8)
+    save("deny_0", deny(112), -10)

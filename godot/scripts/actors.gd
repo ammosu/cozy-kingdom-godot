@@ -115,6 +115,85 @@ const ASSIST_ANG := 0.785398          # 跟出招方向夾角在這之內才修�
 const PUSH_R := 0.75        # 玩家和村民的軟碰撞半徑（兩人圓心距）
 const SWORD := "res://assets/chars/sword.glb"
 
+# ---------- 巡夜點燈：骷髏 AI、血量、燐火、光量 ----------
+signal embers_changed(n: int)
+signal light_changed(light: float, light_max: float)
+signal player_hurt(amount: float, from: Vector3)
+signal player_knocked_out()
+signal enemy_died(d: Dictionary)
+signal enemy_respawned(d: Dictionary)
+
+# 開關（預設全關，由 main 依模式打開；舊測試、DEMO、REEL、截圖都假設骷髏不動、打不死）
+var ai_enabled := false          # 骷髏移動、預備、出招（出招命中才扣玩家光量）
+var damage_enabled := false      # 玩家揮劍／下劈會扣骷髏血、會打死
+# 升級要調的數值（progress 寫入）
+var sword_damage_mult := 1.0
+var plunge_r_mult := 1.0         # 下劈落地半徑＝PLUNGE_R × 這個
+var light_max := 100.0
+var light := 100.0
+# 燐火（這趟身上帶的，未入庫）
+var embers := 0
+var orbs: Array = []             # 飛行中的燐火：{node, pos, vel, t, value, ...}
+var orbs_use_wisp := true        # 實際條件＝orbs_use_wisp and wisp != null
+# 失敗與重生
+var gate_return := Vector3(0, 0, 50)   # 光量歸零送回的位置（城門內側大道），y 由 _ground_y 算
+var respawn_time := 25.0
+var respawn_min_dist := 18.0     # 玩家離 home 超過這距離才重生
+var invuln_t := 0.0              # 剩餘無敵秒數
+var windup_gap_t := 0.0          # 距離上一隻開始預備還要等幾秒
+var hurt_since := 999.0          # 距上次受傷的秒數（光量回復用）
+var hurt_kb := Vector3.ZERO      # 被打中的小擊退
+var ember_sfx_cd := 0.0
+var _orb_mat: ShaderMaterial
+var _orb_mesh: QuadMesh
+const EMBER_COL := Color("9ff2e0")    # 燐火色，HUD 也用這個
+const LIGHT_COL := Color("ffd27a")    # 光量色，同 wisp 的 COL_IDLE
+
+const SWING_DAMAGE := [1.0, 1.0, 1.6, 2.0]   # 索引同 SWINGS，3 是下劈；實際傷害 × sword_damage_mult
+const ENEMY_STATS := {
+	"Skeleton_Warrior": {"hp": 5.0, "dmg": 18.0, "ember": 3},
+	"Skeleton_Minion":  {"hp": 3.0, "dmg": 12.0, "ember": 2},
+}
+const AGGRO_R := 9.0         # 玩家進入這距離（且離 home ≤ HOME_R + 3）就發現
+const ATTACK_R := 1.5        # 走到這距離內開始預備
+const STRIKE_R := 1.9        # 出招判定距離
+const STRIKE_COS := 0.5      # 出招判定：玩家在骷髏面向 ±60° 內
+const HOME_R := 12.0         # 離 home 超過就放棄追擊、回家
+const CHASE_SPEED := 1.6
+const RETURN_SPEED := 2.4
+const WINDUP := 0.65         # 預備秒數：攻擊動畫放慢舉起、停頓＋冷色閃光
+const WINDUP_HOLD := 0.2     # 預備的最後這一段比例：劍舉在最高點停住，讓玩家看得出要出手
+const STRIKE_AT := 0.1       # 出招後多久判定命中
+const STRIKE_TIME := 0.35    # 出招狀態的長度，之後進 recover
+const RECOVER := 0.7
+const ATTACK_CD := 1.4
+const MAX_ATTACKERS := 2     # 同時能進入預備的骷髏上限
+const WINDUP_GAP := 0.6      # 兩隻骷髏開始預備至少相隔這麼久，避免同一刻一起砍下
+const ATTACK_CD_JITTER := 0.35   # 冷卻加上 0~這個秒數的抖動，避免一直同步出手
+const SEPARATE_R := 0.8      # 骷髏之間的最小間距
+const LIGHT_REGEN := 4.0     # 每秒回復
+const LIGHT_REGEN_DELAY := 3.0
+const HURT_INVULN := 0.8
+const KO_INVULN := 2.0
+const DEATH_HIDE := 2.6      # 死亡動畫後多久沉入地面並隱藏
+const SINK_TIME := 1.0
+const SINK_DEPTH := 0.5
+const RISE_TIME := 2.3       # Skeletons_Awaken_Floor 的長度
+const ORB_HOVER := 0.6
+const ORB_PICKUP_R := 3.0    # 沒有光靈時，玩家走到這距離內燐火才飛過來
+const ORB_WISP_R := 14.0     # 有光靈時，玩家在這距離內燐火就飛向光靈
+const ORB_SPEED := 9.0
+const WALK_ANIM := "Walking_D_Skeletons"
+const RUN_ANIM := "Running_A"
+const IDLE_ANIM := "Idle_Combat"
+const DEATH_ANIM := "Death_C_Skeletons"
+const RISE_ANIM := "Skeletons_Awaken_Floor"
+# 出招動畫：[有刀, 空手]，以及舉到最高點的時間（動畫秒數；預備時放慢播到這裡）
+const ATK_ANIM_ARMED := "1H_Melee_Attack_Chop"
+const ATK_ANIM_UNARMED := "Unarmed_Melee_Attack_Punch_A"
+const ATK_RAISE_ARMED := 0.38
+const ATK_RAISE_UNARMED := 0.5
+
 
 static func find_anim(root: Node) -> AnimationPlayer:
 	var a := root.find_children("*", "AnimationPlayer", true, false)
@@ -268,6 +347,8 @@ func _attack_facing() -> float:
 	var fwd := Vector3(-sin(face), 0.0, -cos(face))
 	var best_score := INF
 	for d in enemies:
+		if d.dead:
+			continue   # 死掉的不納入瞄準
 		var to: Vector3 = d.node.global_position - player.global_position
 		to.y = 0.0
 		var dist := to.length()
@@ -381,18 +462,23 @@ func _land_plunge() -> void:
 	var p := player.global_position
 	var fwd := -player.global_basis.z
 	var struck := 0
+	var pr := PLUNGE_R * plunge_r_mult
 	for d in villagers + stall_vs + enemies:
+		if d.get("dead", false):
+			continue
 		var n: Node3D = d.node
 		var to: Vector3 = n.global_position - p
 		to.y = 0.0
-		if to.length() < PLUNGE_R:
+		if to.length() < pr:
 			var dir := to.normalized() if to.length() > 0.05 else fwd
 			var near_cfg := cfg.duplicate()
-			near_cfg.knock = cfg.knock * lerpf(1.0, 0.55, to.length() / PLUNGE_R)   # 越靠近落點飛越遠
+			near_cfg.knock = cfg.knock * lerpf(1.0, 0.55, to.length() / pr)   # 越靠近落點飛越遠
 			_hit_npc(d, dir, near_cfg)
+			if damage_enabled and d.has("hp"):
+				damage_enemy(d, SWING_DAMAGE[3] * sword_damage_mult, dir)
 			fx.impact(n.global_position + Vector3.UP * 0.8 - dir * 0.3, dir, true)
 			struck += 1
-	var cut: Dictionary = nature.cut_cover(p, fwd, PLUNGE_R, -1.1)
+	var cut: Dictionary = nature.cut_cover(p, fwd, pr, -1.1)
 	for s: Vector3 in cut.blades:
 		fx.burst("blade", s + Vector3.UP * 0.25, 4, 2.8, 3.4, 0.2, 0.7)
 	for s: Vector3 in cut.petals:
@@ -416,12 +502,16 @@ func _resolve_hit() -> void:
 	var at := player.global_position + Vector3.UP * 0.75
 	var struck := 0
 	for d in villagers + stall_vs + enemies:
+		if d.get("dead", false):
+			continue
 		var n: Node3D = d.node
 		var to: Vector3 = n.global_position - player.global_position
 		to.y = 0.0
 		if to.length() < 1.9 and to.normalized().dot(fwd) > 0.3:
 			var dir := to.normalized()
 			_hit_npc(d, dir, cfg)
+			if damage_enabled and d.has("hp"):
+				damage_enemy(d, SWING_DAMAGE[attack_swing] * sword_damage_mult, dir)
 			fx.impact(n.global_position + Vector3.UP * 0.85 - dir * 0.3, dir, heavy)
 			struck += 1
 	# 砍到牆、房子、道具：火花和金屬聲
@@ -458,6 +548,8 @@ func _resolve_hit() -> void:
 
 ## 命中：先定格抖動，卡肉結束才飛出去
 func _hit_npc(d: Dictionary, dir: Vector3, cfg: Dictionary) -> void:
+	if d.get("dead", false):
+		return
 	var n: Node3D = d.node
 	d.stun = cfg.stop
 	d.hit_v = dir * cfg.knock
@@ -477,15 +569,26 @@ func _hit_npc(d: Dictionary, dir: Vector3, cfg: Dictionary) -> void:
 	if d.anim.speed_scale > 0.0:
 		d.anim_speed = d.anim.speed_scale
 	d.anim.speed_scale = 0.0
+	if d.has("ai"):
+		# 骷髏：預備時動畫是放慢的，受擊動作要用正常速度播
+		d.anim_speed = 1.0
+		if ai_enabled:
+			d.ai = "stagger"     # 預備、出招被打斷，這一擊不會扣光量
+			d.ai_t = 0.0
+	_ensure_flash(d)
+	for mi in d.meshes:
+		mi.material_overlay = d.flash_mat
+
+
+func _ensure_flash(d: Dictionary) -> void:
 	if d.flash_mat == null:
 		var m := StandardMaterial3D.new()
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		d.flash_mat = m
+		var n: Node3D = d.node
 		d.meshes = n.find_children("*", "MeshInstance3D", true, false)
-	for mi in d.meshes:
-		mi.material_overlay = d.flash_mat
 
 
 func _add_shake(a: float) -> void:
@@ -543,6 +646,8 @@ func _update_feedback(dt: float, moved: float, running: bool) -> void:
 	var pp := player.global_position
 	var r := PUSH_R + (0.5 if mounted else 0.0)
 	for d in villagers + stall_vs + enemies:
+		if d.get("dead", false):
+			continue
 		_soft_collide(d, pp, r, want.length())
 	if not mounted and elk:
 		var to := Vector3(pp.x - elk.global_position.x, 0, pp.z - elk.global_position.z)
@@ -569,6 +674,8 @@ func _update_feedback(dt: float, moved: float, running: bool) -> void:
 
 
 func _soft_collide(d: Dictionary, pp: Vector3, r: float, speed: float) -> void:
+	if d.get("dead", false):
+		return
 	d.cd -= get_physics_process_delta_time()
 	var n: Node3D = d.node
 	var to := Vector3(pp.x - n.global_position.x, 0, pp.z - n.global_position.z)
@@ -587,7 +694,7 @@ func _soft_collide(d: Dictionary, pp: Vector3, r: float, speed: float) -> void:
 
 
 ## 村民被撞的位移彈簧與身體搖晃
-func _npc_spring(d: Dictionary, dt: float) -> void:
+func _npc_spring(d: Dictionary, dt: float, spring_k := 42.0) -> void:
 	var n: Node3D = d.node
 	if d.flash > 0.0:
 		d.flash = move_toward(d.flash, 0.0, dt / 0.11)
@@ -606,7 +713,7 @@ func _npc_spring(d: Dictionary, dt: float) -> void:
 		return
 	if d.react != null:
 		d.react.amount *= exp(-5.0 * dt)
-	d.bump_v += (-d.bump * 42.0 - d.bump_v * 7.0) * dt
+	d.bump_v += (-d.bump * spring_k - d.bump_v * 7.0) * dt   # spring_k=0：倒下時被打飛就不彈回
 	d.bump += d.bump_v * dt
 	d.spin = move_toward(d.spin, 0.0, dt * 1.4)
 	d.lean *= exp(-5.0 * dt)
@@ -734,6 +841,11 @@ func _physics_process(dt: float) -> void:
 		var lunge := -player.global_basis.z * 3.2
 		player.velocity.x += lunge.x
 		player.velocity.z += lunge.z
+	if hurt_kb.length_squared() > 0.0001:
+		# 被骷髏打中：往後退一小步
+		player.velocity.x += hurt_kb.x
+		player.velocity.z += hurt_kb.z
+		hurt_kb *= exp(-9.0 * dt)
 	if stop_left > 0.0:
 		player.velocity.x = 0.0
 		player.velocity.z = 0.0
@@ -779,6 +891,8 @@ func _physics_process(dt: float) -> void:
 	spring.spring_length = cam_cur + (2.5 if mounted else 0.0) * clampf(cam_cur / CAM_MIN, 0.0, 1.0)
 	_hide_body(cam_cur < 0.6)
 	_update_villagers(dt)
+	_update_light(dt)
+	_update_orbs(dt)
 	_update_elk(dt)
 	# 鏡頭晃動（平方衰減，小晃動幾乎察覺不到）
 	shake = move_toward(shake, 0.0, dt * 1.6)
@@ -858,37 +972,14 @@ func _make_villagers() -> void:
 
 
 func _make_enemies() -> void:
+	# enemies[0..2] 永遠是這三隻，位置、朝向、動畫起點都跟以前一樣
 	for e in ENEMIES:
-		var v: Node3D = load("res://assets/chars/kaykit/%s.glb" % e[0]).instantiate()
-		add_child(v)
-		v.scale = Vector3.ONE * ENEMY_SCALE
-		var ap := find_anim(v)
-		set_loops(ap, ["Idle_Combat"])
-		ap.play("Idle_Combat")
-		ap.seek(enemies.size() * 0.37)
-		if e[3]:
-			var at := BoneAttachment3D.new()
-			at.bone_name = "handslot.r"
-			v.find_children("*", "Skeleton3D", true, false)[0].add_child(at)
-			at.add_child(load("res://assets/chars/kaykit/Skeleton_Blade.gltf").instantiate())
-		var p := Vector3(e[1], _ground_y(e[1], e[2]), e[2])
-		v.global_position = p
-		v.rotation.y = atan2(-p.x, 84.0 - p.z)    # 預設面向城門外的大道
-		enemies.append({"node": v, "anim": ap, "hit_anim": "Hit_A", "stun": 0.0, "hit_v": Vector3.ZERO, "hit_lean": Vector2.ZERO, "lean": Vector2.ZERO, "flash": 0.0, "flash_mat": null, "react": null, "meshes": [], "anim_speed": 1.0, "base": v.rotation.y, "base_pos": p, "bump": Vector3.ZERO, "bump_v": Vector3.ZERO, "spin": 0.0, "cd": 0.0})
+		spawn_enemy(e[0], Vector3(e[1], 0.0, e[2]), e[3])
 
 
 func _update_villagers(dt: float) -> void:
 	var pp := player.global_position
-	for d in enemies:
-		var n: Node3D = d.node
-		var target: float = d.base
-		if n.global_position.distance_to(pp) < 10.0:
-			var to := pp - n.global_position
-			target = atan2(to.x, to.z)
-		n.rotation.y = lerp_angle(n.rotation.y, target, 1.0 - exp(-4.0 * dt))
-		if not d.anim.is_playing() and d.stun <= 0.0:
-			d.anim.play("Idle_Combat", 0.2)
-		_npc_spring(d, dt)
+	_update_enemies(dt)
 	for d in stall_vs:
 		var n: Node3D = d.node
 		var target: float = d.base
@@ -922,6 +1013,640 @@ func _update_villagers(dt: float) -> void:
 		d.base_pos = p
 		n.rotation.y = lerp_angle(n.rotation.y, atan2(fwd.x, fwd.z), 1.0 - exp(-6.0 * dt))
 		_npc_spring(d, dt)
+
+
+# ---------- 骷髏：建立、血量、死亡、重生 ----------
+func _sfx(group: String, db := 0.0) -> void:
+	if sfx and sfx.streams.has(group):
+		sfx.play(group, db)
+
+
+## 建立一隻骷髏並 append 到 enemies。pos.y 由 _ground_y 重算；yaw 是 NAN 時面向城門外大道
+func spawn_enemy(kind: String, pos: Vector3, armed: bool, camp := -1, face_yaw := NAN) -> Dictionary:
+	var v: Node3D = load("res://assets/chars/kaykit/%s.glb" % kind).instantiate()
+	add_child(v)
+	v.scale = Vector3.ONE * ENEMY_SCALE
+	var ap := find_anim(v)
+	set_loops(ap, [IDLE_ANIM, WALK_ANIM, RUN_ANIM])
+	ap.play(IDLE_ANIM)
+	ap.seek(enemies.size() * 0.37)
+	if armed:
+		var at := BoneAttachment3D.new()
+		at.bone_name = "handslot.r"
+		v.find_children("*", "Skeleton3D", true, false)[0].add_child(at)
+		at.add_child(load("res://assets/chars/kaykit/Skeleton_Blade.gltf").instantiate())
+	var p := Vector3(pos.x, _ground_y(pos.x, pos.z), pos.z)
+	v.global_position = p
+	v.rotation.y = atan2(-p.x, 84.0 - p.z) if is_nan(face_yaw) else face_yaw    # 預設面向城門外的大道
+	v.set_meta("dead", false)
+	var st: Dictionary = ENEMY_STATS.get(kind, ENEMY_STATS["Skeleton_Warrior"])
+	var d := {"node": v, "anim": ap, "hit_anim": "Hit_A", "stun": 0.0, "hit_v": Vector3.ZERO, "hit_lean": Vector2.ZERO, "lean": Vector2.ZERO, "flash": 0.0, "flash_mat": null, "react": null, "meshes": [], "anim_speed": 1.0, "base": v.rotation.y, "base_pos": p, "bump": Vector3.ZERO, "bump_v": Vector3.ZERO, "spin": 0.0, "cd": 0.0,
+		"kind": kind, "armed": armed, "hp": float(st.hp), "hp_max": float(st.hp), "dmg": float(st.dmg), "ember": int(st.ember),
+		"dead": false, "respawn": true, "respawn_t": -1.0, "home": p, "camp": camp, "ai": "idle", "ai_t": 0.0, "atk_cd": 0.0,
+		"struck": false, "death_played": false, "gy_t": 0.0}
+	enemies.append(d)
+	return d
+
+
+## 扣血（不看 damage_enabled）；回傳是否打死
+func damage_enemy(d: Dictionary, amount: float, _dir: Vector3) -> bool:
+	if d.get("dead", false) or not d.has("hp"):
+		return false
+	d.hp = maxf(float(d.hp) - amount, 0.0)
+	if d.hp <= 0.001:
+		kill_enemy(d)
+		return true
+	return false
+
+
+func kill_enemy(d: Dictionary, drop_embers := true) -> void:
+	if d.get("dead", false):
+		return
+	var n: Node3D = d.node
+	d.dead = true
+	d.hp = 0.0
+	d.ai = "dying"
+	d.ai_t = 0.0
+	d.death_played = false
+	d.respawn_t = -1.0
+	d.anim_speed = 1.0
+	n.set_meta("dead", true)
+	if d.flash <= 0.0:
+		_clear_overlay(d)
+	_sfx("enemy_death")
+	if drop_embers:
+		spawn_orbs(n.global_position + Vector3.UP * 1.1, int(d.ember))
+	enemy_died.emit(d)
+
+
+## 立即在 home 重生，播甦醒動畫；播完才算活過來（dead 才設回 false）
+func revive_enemy(d: Dictionary) -> void:
+	var n: Node3D = d.node
+	var home: Vector3 = d.home
+	d.dead = true
+	n.set_meta("dead", true)
+	d.ai = "rise"
+	d.ai_t = 0.0
+	d.hp = d.hp_max
+	d.respawn_t = -1.0
+	d.atk_cd = 0.0
+	d.stun = 0.0
+	d.flash = 0.0
+	d.base_pos = home
+	d.bump = Vector3.ZERO
+	d.bump_v = Vector3.ZERO
+	d.lean = Vector2.ZERO
+	d.spin = 0.0
+	_clear_overlay(d)
+	n.position = home
+	n.rotation = Vector3(0.0, d.base, 0.0)
+	n.visible = true
+	d.anim_speed = 1.0
+	d.anim.speed_scale = 1.0
+	d.anim.play(RISE_ANIM, 0.0)
+	d.anim.seek(0.0, true)
+
+
+func camp_enemies(camp: int) -> Array:
+	var out := []
+	for d in enemies:
+		if d.camp == camp:
+			out.append(d)
+	return out
+
+
+func camp_alive(camp: int) -> int:
+	var c := 0
+	for d in enemies:
+		# 正在甦醒（rise）的也算活著：爬起來的 2.3 s 內不能點燈
+		if d.camp == camp and (not d.dead or d.ai == "rise"):
+			c += 1
+	return c
+
+
+func set_camp_respawn(camp: int, on: bool) -> void:
+	for d in enemies:
+		if d.camp != camp:
+			continue
+		d.respawn = on
+		if not on:
+			d.respawn_t = -1.0
+			if d.ai == "rise":
+				_bury(d)   # 已經開始爬起來的也收回去，燈亮後不會有骷髏活過來
+		elif d.ai == "dead" and d.respawn_t < 0.0:
+			d.respawn_t = respawn_time
+
+
+## 甦醒中被取消：直接回到死亡、隱藏的狀態（不掉燐火）
+func _bury(d: Dictionary) -> void:
+	var n: Node3D = d.node
+	d.dead = true
+	d.ai = "dead"
+	d.ai_t = 0.0
+	d.respawn_t = -1.0
+	d.stun = 0.0
+	d.flash = 0.0
+	_clear_overlay(d)
+	n.set_meta("dead", true)
+	n.visible = false
+
+
+## 讀檔用：整營直接消失，不掉燐火、不重生
+func retire_camp(camp: int) -> void:
+	for d in enemies:
+		if d.camp != camp:
+			continue
+		var n: Node3D = d.node
+		d.dead = true
+		d.hp = 0.0
+		d.ai = "dead"
+		d.ai_t = 0.0
+		d.respawn = false
+		d.respawn_t = -1.0
+		d.stun = 0.0
+		d.flash = 0.0
+		_clear_overlay(d)
+		n.set_meta("dead", true)
+		n.visible = false
+
+
+func _clear_overlay(d: Dictionary) -> void:
+	for mi in d.meshes:
+		if is_instance_valid(mi):
+			mi.material_overlay = null
+
+
+func _set_speed(d: Dictionary, s: float) -> void:
+	d.anim_speed = s
+	if d.stun <= 0.0:   # 卡肉中維持 0，結束時 _npc_spring 會用 anim_speed 恢復
+		d.anim.speed_scale = s
+
+
+func _idle_anim(d: Dictionary) -> void:
+	if d.stun > 0.0:
+		return
+	var cur: String = d.anim.current_animation
+	if not d.anim.is_playing() or cur == WALK_ANIM or cur == RUN_ANIM:
+		d.anim.play(IDLE_ANIM, 0.2)
+		_set_speed(d, 1.0)
+
+
+func _loop_anim(d: Dictionary, anim_name: String) -> void:
+	if d.stun > 0.0:
+		return
+	if d.anim.current_animation != anim_name or not d.anim.is_playing():
+		d.anim.play(anim_name, 0.2)
+	_set_speed(d, 1.0)
+
+
+func _set_ai(d: Dictionary, s: String) -> void:
+	if d.ai == "windup" and s != "windup":
+		if d.flash <= 0.0:
+			_clear_overlay(d)
+		if s != "strike" and d.stun <= 0.0:
+			# 預備被中途取消（送回城門等）：解除舉劍停住的姿勢
+			_set_speed(d, 1.0)
+			d.anim.play(IDLE_ANIM, 0.2)
+	d.ai = s
+	d.ai_t = 0.0
+
+
+## AI 關閉時回到原本的待機（舊行為）
+func _reset_ai(d: Dictionary) -> void:
+	_set_ai(d, "idle")
+	if d.flash <= 0.0:
+		_clear_overlay(d)
+	if d.stun <= 0.0:
+		_set_speed(d, 1.0)
+		d.anim.play(IDLE_ANIM, 0.2)
+
+
+## 移動只改 base_pos 的 XZ；y 每 0.1 s 量一次地面（高差太大代表打到樹或屋頂，忽略）
+func _move_enemy(d: Dictionary, dir: Vector3, speed: float, dt: float) -> void:
+	if d.stun > 0.0:
+		return
+	var bp: Vector3 = d.base_pos
+	bp.x += dir.x * speed * dt
+	bp.z += dir.z * speed * dt
+	d.gy_t -= dt
+	if d.gy_t <= 0.0:
+		d.gy_t = 0.1
+		var gy := _ground_y(bp.x, bp.z)
+		if absf(gy - bp.y) < 1.2:
+			bp.y = gy
+	d.base_pos = bp
+
+
+func _update_enemies(dt: float) -> void:
+	var pp := player.global_position
+	var busy := 0
+	windup_gap_t = maxf(windup_gap_t - dt, 0.0)
+	if ai_enabled:
+		for d in enemies:
+			if not d.dead and (d.ai == "windup" or d.ai == "strike"):
+				busy += 1
+		_separate_enemies()
+	for d in enemies:
+		if d.dead:
+			_update_dead(d, dt)
+			continue
+		if not ai_enabled:
+			if d.ai != "idle":
+				_reset_ai(d)
+			# 舊行為：10 m 內轉頭看玩家，動畫播完補播待機
+			var n: Node3D = d.node
+			var target: float = d.base
+			if n.global_position.distance_to(pp) < 10.0:
+				var to := pp - n.global_position
+				target = atan2(to.x, to.z)
+			n.rotation.y = lerp_angle(n.rotation.y, target, 1.0 - exp(-4.0 * dt))
+			if not d.anim.is_playing() and d.stun <= 0.0:
+				d.anim.play(IDLE_ANIM, 0.2)
+			_npc_spring(d, dt)
+			continue
+		busy = _enemy_ai(d, dt, pp, busy)
+		_npc_spring(d, dt)
+
+
+## 骷髏彼此推開（只動 base_pos）
+func _separate_enemies() -> void:
+	var n := enemies.size()
+	for i in n:
+		var e1: Dictionary = enemies[i]
+		if e1.dead:
+			continue
+		for j in range(i + 1, n):
+			var e2: Dictionary = enemies[j]
+			if e2.dead:
+				continue
+			var p1: Vector3 = e1.base_pos
+			var p2: Vector3 = e2.base_pos
+			var dx := p2.x - p1.x
+			var dz := p2.z - p1.z
+			var l2 := dx * dx + dz * dz
+			if l2 >= SEPARATE_R * SEPARATE_R:
+				continue
+			var l := sqrt(l2)
+			var push := Vector3(1.0, 0.0, 0.0) if l < 0.001 else Vector3(dx / l, 0.0, dz / l)
+			var half := (SEPARATE_R - l) * 0.5
+			e1.base_pos = p1 - push * half
+			e2.base_pos = p2 + push * half
+
+
+func _enemy_ai(d: Dictionary, dt: float, pp: Vector3, busy: int) -> int:
+	var n: Node3D = d.node
+	d.ai_t += dt
+	d.atk_cd = maxf(d.atk_cd - dt, 0.0)
+	var bp: Vector3 = d.base_pos
+	var home: Vector3 = d.home
+	var to := Vector3(pp.x - bp.x, 0.0, pp.z - bp.z)
+	var dist := to.length()
+	var to_dir := to / dist if dist > 0.001 else Vector3.FORWARD
+	var face_player := atan2(to.x, to.z)          # 模型正面是 +Z
+	var from_home := Vector2(bp.x - home.x, bp.z - home.z).length()
+	var p_home := Vector2(pp.x - home.x, pp.z - home.z).length()
+	var aggro := dist < AGGRO_R and p_home <= HOME_R + 3.0
+	var keep := dist < AGGRO_R * 1.5 and p_home <= HOME_R + 3.0   # 已經在追的，放寬一點才放棄
+	var face := NAN
+	var turn := 4.0
+	match d.ai:
+		"idle":
+			face = face_player if dist < 10.0 else float(d.base)
+			_idle_anim(d)
+			if aggro:
+				_set_ai(d, "chase")
+			elif from_home > 1.0:
+				_set_ai(d, "return")
+		"chase":
+			if from_home > HOME_R or not keep:
+				_set_ai(d, "return")
+			elif dist < ATTACK_R:
+				face = face_player
+				turn = 8.0
+				_idle_anim(d)
+				if busy < MAX_ATTACKERS and d.atk_cd <= 0.0 and windup_gap_t <= 0.0:
+					_begin_windup(d)
+					busy += 1
+					windup_gap_t = WINDUP_GAP
+			else:
+				face = face_player
+				turn = 6.0
+				_move_enemy(d, to_dir, CHASE_SPEED, dt)
+				_loop_anim(d, WALK_ANIM)
+		"windup":
+			# 前段慢慢舉起並轉向玩家，最後一段停在最高點、方向鎖定（玩家可以閃開）
+			if d.ai_t < WINDUP * (1.0 - WINDUP_HOLD):
+				face = face_player
+				turn = 10.0
+			elif d.anim_speed > 0.0:
+				_set_speed(d, 0.0)
+			_windup_glow(d)
+			if d.ai_t >= WINDUP:
+				_set_ai(d, "strike")
+				d.struck = false
+				_set_speed(d, 1.15)
+		"strike":
+			if d.ai_t < STRIKE_AT + 0.05:
+				_move_enemy(d, Vector3(sin(n.rotation.y), 0.0, cos(n.rotation.y)), 2.4, dt)   # 出手時往前踏
+			if not d.struck and d.ai_t >= STRIKE_AT:
+				d.struck = true
+				var fwd := Vector3(sin(n.rotation.y), 0.0, cos(n.rotation.y))
+				var tp := Vector3(pp.x - n.global_position.x, 0.0, pp.z - n.global_position.z)
+				var tl := tp.length()
+				if tl < STRIKE_R and (tl < 0.05 or fwd.dot(tp / tl) >= STRIKE_COS):
+					hurt_player(float(d.dmg), n.global_position)
+			if d.ai_t >= STRIKE_TIME:
+				_set_ai(d, "recover")
+				d.atk_cd = ATTACK_CD + randf() * ATTACK_CD_JITTER
+		"recover":
+			face = face_player
+			turn = 2.5
+			_idle_anim(d)
+			if d.ai_t >= RECOVER:
+				_after_break(d, aggro, from_home)
+		"stagger":
+			face = face_player
+			turn = 3.0
+			if d.stun > 0.0 or (d.anim.is_playing() and d.anim.current_animation == d.hit_anim):
+				d.ai_t = 0.0    # 卡肉與受擊動作播完才開始算那 0.3 s
+			elif d.ai_t >= 0.3:
+				d.atk_cd = maxf(d.atk_cd, 0.5)
+				_after_break(d, aggro and from_home <= HOME_R, from_home)
+			else:
+				_idle_anim(d)
+		"return":
+			var th := Vector3(home.x - bp.x, 0.0, home.z - bp.z)
+			if th.length() < 1.0:
+				d.hp = d.hp_max
+				_set_ai(d, "idle")
+				_idle_anim(d)
+			else:
+				face = atan2(th.x, th.z)
+				turn = 8.0
+				_move_enemy(d, th.normalized(), RETURN_SPEED, dt)
+				_loop_anim(d, RUN_ANIM)
+		_:
+			_set_ai(d, "idle")
+	if not is_nan(face):
+		n.rotation.y = lerp_angle(n.rotation.y, face, 1.0 - exp(-turn * dt))
+	return busy
+
+
+func _after_break(d: Dictionary, aggro: bool, from_home: float) -> void:
+	if aggro:
+		_set_ai(d, "chase")
+	elif from_home > 1.0:
+		_set_ai(d, "return")
+	else:
+		_set_ai(d, "idle")
+
+
+func _begin_windup(d: Dictionary) -> void:
+	_set_ai(d, "windup")
+	d.struck = false
+	var armed: bool = d.armed
+	d.anim.play(ATK_ANIM_ARMED if armed else ATK_ANIM_UNARMED, 0.12)
+	d.anim.seek(0.0, true)
+	# 舉到最高點剛好花掉預備的前段時間
+	_set_speed(d, (ATK_RAISE_ARMED if armed else ATK_RAISE_UNARMED) / (WINDUP * (1.0 - WINDUP_HOLD)))
+	_ensure_flash(d)
+	_sfx("enemy_windup", -3.0)
+
+
+## 預備時的冷色脈動（量很小：白骷髏太亮會整隻染藍）
+func _windup_glow(d: Dictionary) -> void:
+	_ensure_flash(d)
+	if d.flash > 0.0:
+		return   # 命中的白閃優先
+	var k := clampf(d.ai_t / WINDUP, 0.0, 1.0)
+	var pulse := 0.5 + 0.5 * sin(d.ai_t * 24.0)
+	for mi in d.meshes:
+		if is_instance_valid(mi):
+			mi.material_overlay = d.flash_mat
+	d.flash_mat.albedo_color = Color(0.55, 0.8, 1.0, (0.05 + 0.15 * pulse) * k)
+
+
+## 死亡、重生計時、下沉、甦醒
+func _update_dead(d: Dictionary, dt: float) -> void:
+	var n: Node3D = d.node
+	match d.ai:
+		"dying":
+			d.ai_t += dt
+			_npc_spring(d, dt, 0.0)
+			if not d.death_played and d.stun <= 0.0:
+				d.death_played = true    # 等卡肉結束才倒，命中的停頓感保留
+				_set_speed(d, 1.0)
+				d.anim.play(DEATH_ANIM, 0.08)
+			var sink := clampf((d.ai_t - DEATH_HIDE) / SINK_TIME, 0.0, 1.0) * SINK_DEPTH
+			n.position.y -= sink
+			if d.ai_t >= DEATH_HIDE + SINK_TIME:
+				n.visible = false
+				d.ai = "dead"
+				d.ai_t = 0.0
+				d.stun = 0.0
+				d.flash = 0.0
+				_clear_overlay(d)
+				if d.respawn and d.respawn_t < 0.0:   # 測試可能已經先設了 respawn_t，不覆蓋
+					d.respawn_t = respawn_time
+		"dead":
+			if d.respawn and d.respawn_t >= 0.0:
+				d.respawn_t = maxf(d.respawn_t - dt, 0.0)
+				var home: Vector3 = d.home
+				var pd := Vector2(player.global_position.x - home.x, player.global_position.z - home.z).length()
+				if d.respawn_t <= 0.0 and pd >= respawn_min_dist:
+					revive_enemy(d)
+		"rise":
+			d.ai_t += dt
+			_npc_spring(d, dt)
+			if d.ai_t >= RISE_TIME or (d.ai_t > 0.3 and not d.anim.is_playing()):
+				d.dead = false
+				n.set_meta("dead", false)
+				d.ai = "idle"
+				d.ai_t = 0.0
+				d.anim.play(IDLE_ANIM, 0.25)
+				_set_speed(d, 1.0)
+				enemy_respawned.emit(d)
+
+
+# ---------- 燐火 ----------
+func add_embers(n: int) -> void:
+	embers += n
+	embers_changed.emit(embers)
+
+
+## 在 pos 噴出 n 顆燐火（打死骷髏、點燈獎勵）
+func spawn_orbs(pos: Vector3, n: int) -> void:
+	if n <= 0:
+		return
+	if _orb_mat == null:
+		_orb_mat = ShaderMaterial.new()
+		_orb_mat.shader = load("res://shaders/wisp.gdshader")    # 面向鏡頭的加亮面片，不吃霧、不掛光
+		_orb_mat.set_shader_parameter("tint", Vector3(EMBER_COL.r, EMBER_COL.g, EMBER_COL.b))
+		_orb_mat.set_shader_parameter("gain", 1.1)
+		_orb_mesh = QuadMesh.new()
+		_orb_mesh.size = Vector2.ONE * 0.28
+	var floor_y := minf(_ground_y(pos.x, pos.z) + 0.35, pos.y)   # 射線可能打到燈柱或樹冠，不可把燐火往上抬
+	for i in n:
+		var mi := MeshInstance3D.new()
+		mi.mesh = _orb_mesh
+		mi.material_override = _orb_mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.extra_cull_margin = 1.0
+		add_child(mi)
+		mi.global_position = pos
+		var ang := TAU * (float(i) + randf() * 0.5) / float(n)
+		var vel := Vector3(cos(ang), 0.0, sin(ang)) * randf_range(1.2, 2.2) + Vector3.UP * randf_range(2.4, 3.4)
+		orbs.append({"node": mi, "pos": pos, "vel": vel, "t": 0.0, "value": 1, "fy": floor_y, "homing": false, "ht": 0.0, "ph": randf() * TAU})
+
+
+func _clear_orbs() -> void:
+	for o in orbs:
+		if is_instance_valid(o.node):
+			o.node.queue_free()
+	orbs.clear()
+
+
+func _update_orbs(dt: float) -> void:
+	ember_sfx_cd -= dt
+	if orbs.is_empty():
+		return
+	var use_w: bool = orbs_use_wisp and wisp != null and is_instance_valid(wisp)
+	var pp := player.global_position
+	var chest := pp + Vector3.UP * (2.4 if mounted else 1.0)
+	var kept := []
+	for o in orbs:
+		o.t += dt
+		var p: Vector3 = o.pos
+		var v: Vector3 = o.vel
+		var homing := false
+		var target := chest
+		if o.t > ORB_HOVER:
+			var pd := Vector2(p.x - pp.x, p.z - pp.z).length()   # 水平距離：燈頭噴出的燐火比較高
+			var r := ORB_WISP_R if use_w else ORB_PICKUP_R
+			if pd < r * (1.5 if o.homing else 1.0):
+				homing = true
+				if use_w:
+					target = wisp.global_position
+		if homing:
+			o.homing = true
+			o.ht += dt
+			var to := target - p
+			var dist := to.length()
+			var sp := minf(ORB_SPEED, 2.5 + o.ht * 16.0)
+			if dist < 0.35 or dist < sp * dt or o.ht > 4.0:
+				_collect_orb(o, use_w)
+				continue
+			v = v.lerp(to / dist * sp, 1.0 - exp(-8.0 * dt))
+		else:
+			o.homing = false
+			o.ht = 0.0
+			if o.t <= ORB_HOVER:
+				v.y -= 6.0 * dt
+				v *= exp(-3.0 * dt)
+			else:
+				# 停在空中輕輕上下飄
+				v = v.lerp(Vector3(0.0, sin(o.t * 3.0 + o.ph) * 0.25, 0.0), 1.0 - exp(-3.0 * dt))
+		p += v * dt
+		if not homing and p.y < o.fy:
+			p.y = o.fy
+			v.y = maxf(v.y, 0.0)
+		o.pos = p
+		o.vel = v
+		var mi: MeshInstance3D = o.node
+		mi.global_position = p
+		mi.scale = Vector3.ONE * (1.0 + 0.18 * sin(o.t * 9.0 + o.ph))
+		kept.append(o)
+	orbs = kept
+
+
+func _collect_orb(o: Dictionary, use_w: bool) -> void:
+	if is_instance_valid(o.node):
+		o.node.queue_free()
+	embers += int(o.value)
+	embers_changed.emit(embers)
+	if ember_sfx_cd <= 0.0:
+		ember_sfx_cd = 0.06     # 一次收很多顆時不要疊成一團
+		_sfx("ember", -4.0)
+	if use_w and wisp.has_method("pulse"):
+		wisp.pulse()
+
+
+# ---------- 玩家光量（生命） ----------
+func light_ratio() -> float:
+	return clampf(light / light_max, 0.0, 1.0) if light_max > 0.0 else 0.0
+
+
+func set_light_max(v: float) -> void:
+	light_max = v
+	light = minf(light, v)
+	light_changed.emit(light, light_max)
+
+
+func refill_light() -> void:
+	light = light_max
+	light_changed.emit(light, light_max)
+
+
+func hurt_player(amount: float, from: Vector3) -> void:
+	if invuln_t > 0.0 or amount <= 0.0:
+		return
+	light = maxf(light - amount, 0.0)
+	invuln_t = HURT_INVULN
+	hurt_since = 0.0
+	# 回饋：鏡頭小震、身體一縮、往後退一小步
+	_add_shake(0.3)
+	squash_v -= 3.0
+	var away := Vector3(player.global_position.x - from.x, 0.0, player.global_position.z - from.z)
+	if away.length() > 0.01:
+		hurt_kb = away.normalized() * 5.0
+	cam_kick_v += Vector2(0.0, 1.2)
+	fx.burst("spark", player.global_position + Vector3.UP * 1.0, 1, 0.0, 0.0, 0.9, 0.12, Color(0.6, 0.8, 1.0))
+	_sfx("player_hurt")
+	player_hurt.emit(amount, from)
+	light_changed.emit(light, light_max)
+	if light <= 0.0:
+		_knock_out()
+
+
+## 光量歸零：清掉飛行中的燐火 → 通知（progress 結算損失）→ 送回城門
+func _knock_out() -> void:
+	_clear_orbs()
+	player_knocked_out.emit()
+	send_to_gate()
+
+
+func send_to_gate() -> void:
+	if mounted:
+		_toggle_mount()
+	# 收掉出招、下劈的狀態
+	plunge = 0
+	attacking = false
+	attack_queued = false
+	stop_left = 0.0
+	if pose:
+		pose.weight = 0.0
+	hurt_kb = Vector3.ZERO
+	var g := gate_return
+	player.global_position = Vector3(g.x, _ground_y(g.x, g.z) + 0.1, g.z)
+	player.velocity = Vector3.ZERO
+	vel_y = 0.0
+	yaw = 0.0
+	player.rotation.y = 0.0     # 面向城內
+	light = light_max
+	invuln_t = KO_INVULN
+	hurt_since = 999.0
+	for d in enemies:
+		if not d.dead:
+			_set_ai(d, "return")
+	light_changed.emit(light, light_max)
+
+
+func _update_light(dt: float) -> void:
+	invuln_t = maxf(invuln_t - dt, 0.0)
+	hurt_since += dt
+	if hurt_since > LIGHT_REGEN_DELAY and light < light_max:
+		light = minf(light + LIGHT_REGEN * dt, light_max)
+		light_changed.emit(light, light_max)
 
 
 # ---------- 坐騎 ----------

@@ -14,6 +14,15 @@ var wet := 0.0
 var wet_shaders: Array[ShaderMaterial] = []
 var wet_std: Array = []
 var puddle_tex: NoiseTexture2D
+# 巡夜點燈
+var lamps: Node3D
+var progress: Node
+var hud: CanvasLayer
+var showcase := OS.get_environment("DEMO") != "" or OS.get_environment("REEL") != "" or OS.get_environment("SHOT") != ""
+var legacy := showcase or OS.get_environment("SELFTEST") != ""
+var loop_env := OS.get_environment("LOOP")      # "1" 強制開、"0" 強制關、空字串＝依模式
+var world_on := loop_env == "1" or (loop_env != "0" and not showcase)   # 是否建燈、營地骷髏、升級點
+var combat_on := loop_env == "1" or (loop_env != "0" and not legacy)    # AI、傷害、天氣切換、HUD、存讀檔、滑鼠
 
 func _ready() -> void:
 	layout = JSON.parse_string(FileAccess.get_file_as_string("res://assets/kingdom%s_layout.json" % ("_hy" if HY else "")))
@@ -41,12 +50,16 @@ func _ready() -> void:
 	add_child(fog)
 	fog.setup(env, sun)   # 要等地形碰撞建好，霧的高度圖才量得到
 	_spawn_actors()
+	_setup_loop()
 	if OS.get_environment("SHOT") != "":
 		_screenshot_mode()
 	if OS.get_environment("SELFTEST") != "":
 		var t: Node = load("res://scripts/selftest.gd").new()
 		add_child(t)
-		t.run($Actors, nature)
+		if OS.get_environment("SELFTEST") == "loop":
+			t.run_loop_only($Actors, nature)
+		else:
+			t.run($Actors, nature)
 	if OS.get_environment("REEL") != "":
 		var r: Node = load("res://scripts/demo_reel.gd").new()
 		add_child(r)
@@ -372,6 +385,36 @@ func _spawn_actors() -> void:
 		a.nature = nature
 		a.setup(layout)
 		fog.target = a.player
+
+# ---------- 巡夜點燈：燈、進度、HUD ----------
+## 全部同步執行（不能 await）：actors 的 _physics_process 不能在旗標設好之前跑到
+func _setup_loop() -> void:
+	var a: Node3D = get_node_or_null("Actors")
+	if a == null:
+		return
+	a.ai_enabled = combat_on
+	a.damage_enabled = combat_on
+	lamps = load("res://scripts/lamps.gd").new()
+	lamps.name = "Lamps"
+	add_child(lamps)
+	if world_on:
+		lamps.setup(a, $Props, fog, layout)
+	progress = load("res://scripts/progress.gd").new()
+	progress.name = "Progress"
+	add_child(progress)
+	if OS.get_environment("SELFTEST") != "":
+		progress.save_path = "user://selftest_save.json"
+	progress.persist = combat_on
+	progress.weather_enabled = combat_on and OS.get_environment("FOG") == ""
+	progress.manage_mouse = combat_on
+	progress.setup(a, lamps, fog, $Props, layout)
+	if combat_on:
+		progress.place_player_in_town()
+	hud = load("res://scripts/hud.gd").new()
+	hud.name = "Hud"
+	add_child(hud)
+	hud.setup(a, lamps, progress)
+	hud.visible = combat_on
 
 # ---------- 截圖 ----------
 func _vec(s: String) -> Vector3:

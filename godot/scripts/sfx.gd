@@ -2,7 +2,8 @@ extends Node
 ## 揮劍與命中音效：同類隨機挑一個（不連續重複）再微調音高，連打才不會單調。
 ## 音效播放不受遊戲停頓影響。
 
-const GROUPS := {"whoosh": 4, "whoosh_heavy": 2, "hit_soft": 4, "hit_heavy": 2, "hit_hard": 3}
+const GROUPS := {"whoosh": 4, "whoosh_heavy": 2, "hit_soft": 4, "hit_heavy": 2, "hit_hard": 3,
+	"ember": 3, "enemy_death": 2, "enemy_windup": 2, "player_hurt": 2, "lamp_lit": 1, "buy": 1, "deny": 1}
 var streams := {}
 var last := {}
 var played := {}      # 自我測試用：各類播放次數

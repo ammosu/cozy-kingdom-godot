@@ -21,6 +21,8 @@ uniform float gust_r[4];
 // 下劈落地的衝擊波：a＝中心＋波前半徑（0 = 沒有），b＝x 清空半徑、y 堆積強度、z 霧團被推動的距離
 uniform vec4 blast_a[2];
 uniform vec4 blast_b[2];
+// 清霧區（點亮的路燈）：xyz 中心、w 半徑（≤ 0 = 沒有），範圍內霧層與貼地低霧都清掉
+uniform vec4 clear_zone[4];
 uniform vec3 cam_pos;     // 鏡頭附近不起霧：霧要隨距離累積，近景才維持清楚
 
 void fog() {
@@ -52,6 +54,11 @@ void fog() {
 		clear = max(clear, (1.0 - smoothstep(hole * 0.65, hole, dh)) * (1.0 - smoothstep(2.0, 6.0, q.y)));
 		pile = max(pile, smoothstep(front * 0.68, front, dh) * (1.0 - smoothstep(front, front * 1.3, dh)) * blast_b[i].y);
 		warp.xz += q.xz / dh * blast_b[i].z * (1.0 - smoothstep(front, front * 1.7, dh));
+	}
+	for (int i = 0; i < 4; i++) {
+		float w = clear_zone[i].w;
+		if (w <= 0.0) { continue; }
+		clear = max(clear, 1.0 - smoothstep(w * 0.7, w, length(WORLD_POSITION.xz - clear_zone[i].xz)));
 	}
 	vec3 flow = WORLD_POSITION - warp;
 	float layer = smoothstep(0.0, 0.5, h + 0.3) * (1.0 - smoothstep(mist_height * 0.35, mist_height, h));

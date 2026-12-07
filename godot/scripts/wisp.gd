@@ -30,6 +30,7 @@ var level := 0.0              # 0 平常、1 正在注意某人
 var tint := COL_IDLE
 var t := 0.0
 var rng := RandomNumberGenerator.new()
+var pulse_k := 0.0            # 收到燐火時短暫變亮（只動 shader 的 gain，不加光的亮度）
 
 func setup(actors: Node3D) -> void:
 	a = actors
@@ -114,6 +115,8 @@ func _scan() -> void:
 	var best_score := INF
 	for group in [[a.enemies, true], [a.villagers, false], [a.stall_vs, false]]:
 		for d in group[0]:
+			if d.get("dead", false):
+				continue    # 死掉、隱藏中的骷髏不注意
 			var n: Node3D = d.node
 			var to: Vector3 = n.global_position - a.player.global_position
 			to.y = 0.0
@@ -140,6 +143,9 @@ func _physics_process(dt: float) -> void:
 	if a == null or a.player == null:
 		return
 	t += dt
+	if focus and focus.get_meta("dead", false):
+		focus = null
+		_pick_offset()
 	dart_left -= dt
 	if dart_left <= 0.0:
 		_pick_offset()
@@ -175,10 +181,18 @@ func _update_look(dt: float) -> void:
 		want = COL_FOE if focus_foe else COL_FRIEND
 	tint = tint.lerp(want, 1.0 - exp(-5.0 * dt))
 	var flick := 1.0 + 0.12 * sin(t * 5.1) + 0.07 * sin(t * 13.7 + 1.1) + 0.04 * sin(t * 29.0)
+	# 玩家光量低時光靈跟著變暗；光量滿時 dim 剛好是 1，跟以前一模一樣
+	var ratio: float = a.light_ratio()
+	var dim := 1.0 if ratio >= 1.0 else lerpf(0.45, 1.0, ratio)
+	pulse_k *= exp(-6.0 * dt)
 	light.light_color = tint
-	light.light_energy = lerpf(ENERGY_IDLE, ENERGY_FOCUS, level) * flick
+	light.light_energy = lerpf(ENERGY_IDLE, ENERGY_FOCUS, level) * flick * dim
 	mat.set_shader_parameter("tint", Vector3(tint.r, tint.g, tint.b))
-	mat.set_shader_parameter("gain", flick)
+	mat.set_shader_parameter("gain", flick * dim * (1.0 + 0.9 * pulse_k))
 	for i in sparks.size():
 		var ang := t * (3.4 + i * 1.3) + i * PI
 		sparks[i].position = Vector3(cos(ang) * 0.19, sin(ang * 0.7) * 0.11, sin(ang) * 0.19)
+
+## 收到燐火：光暈短暫變亮
+func pulse() -> void:
+	pulse_k = 1.0

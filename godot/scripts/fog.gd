@@ -30,6 +30,12 @@ var rain: Node3D
 var cloud_t := 0.0
 const CLOUD_T0 := 4000.0   # 開場時雲的位置
 var gusts: Array = []          # 揮劍的風：{o 起點, d 方向, len 最終長度, r 半徑, life 全長, t 經過秒數}
+# 清霧區（點亮路燈後常駐清開的範圍）：霧層與貼地低霧在這裡密度降為零
+const CLEAR_MAX := 4
+var clear_zones: Array = []    # [{c: Vector3, r: float}]
+var fog_base := 0.0011         # 目前天氣預設的距離霧濃度（apply 時記下）
+var fog_cur := 0.0011          # 平滑中的距離霧濃度（鏡頭在清霧區內時往下降）
+var fog_written := 0.0011      # 上次寫進 env.fog_density 的值
 
 func setup(e: Environment, s: DirectionalLight3D) -> void:
 	env = e
@@ -141,7 +147,8 @@ func _build_motes() -> void:
 	motes.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(motes)
 
-func apply(i: int) -> void:
+## show_label = false 時不顯示天氣名稱（城門自動切換天氣用）
+func apply(i: int, show_label := true) -> void:
 	idx = i % PRESETS.size()
 	var p: Array = PRESETS[idx]
 	sun.rotation_degrees.x = p[1]
@@ -160,6 +167,9 @@ func apply(i: int) -> void:
 		env.fog_depth_begin = [0.0, 18.0, 4.0, 10.0][idx]
 		env.fog_depth_end = [0.0, 420.0, 165.0, 300.0][idx]
 		env.fog_depth_curve = [1.0, 1.3, 0.72, 1.1][idx]
+	fog_base = env.fog_density
+	fog_cur = fog_base
+	fog_written = fog_base
 	env.fog_light_energy = [1.0, 1.0, 1.5, 0.72][idx]   # 濃霧時遠山要跟天空同亮，不然會留下深色剪影
 	env.fog_sky_affect = [0.08, 0.45, 1.0, 0.55][idx]
 	env.fog_aerial_perspective = 0.45 if idx == 0 else 0.0   # 霧天不混天空色，山才會整片融進霧色
@@ -192,8 +202,9 @@ func apply(i: int) -> void:
 	if rain:
 		rain.set_active(idx == RAIN)
 	get_parent().set_wet(1.0 if idx == RAIN else 0.0)
-	label.text = "天氣：%s（F 切換）" % p[0]
-	label_t = 2.0
+	if show_label:
+		label.text = "天氣：%s（F 切換）" % p[0]
+		label_t = 2.0
 
 func _unhandled_key_input(e: InputEvent) -> void:
 	if e.is_pressed() and not e.is_echo() and (e as InputEventKey).keycode == KEY_F:
@@ -210,6 +221,65 @@ func blast(origin: Vector3) -> void:
 	if blasts.size() >= BLAST_MAX:
 		blasts.pop_front()
 	blasts.append({"o": origin, "t": 0.0})
+
+## 新增清霧區，回傳 id（就是索引）；已滿 CLEAR_MAX 回 -1
+func add_clear_zone(c: Vector3, r: float) -> int:
+	if clear_zones.size() >= CLEAR_MAX:
+		push_warning("fog: 清霧區已滿 %d 個" % CLEAR_MAX)
+		return -1
+	clear_zones.append({"c": c, "r": r})
+	_write_clear_zones()
+	return clear_zones.size() - 1
+
+func set_clear_zone(id: int, c: Vector3, r: float) -> void:
+	if id < 0 or id >= clear_zones.size():
+		return
+	clear_zones[id] = {"c": c, "r": r}
+	_write_clear_zones()
+
+func clear_zones_reset() -> void:
+	clear_zones.clear()
+	_write_clear_zones()
+
+## CPU 對照：這一點被清霧區清掉的程度（0 = 原本的霧、1 = 完全沒霧），公式同 mist.gdshader
+func clear_at(p: Vector3) -> float:
+	var c := 0.0
+	for z in clear_zones:
+		var r: float = z.r
+		if r <= 0.0:
+			continue
+		var zc: Vector3 = z.c
+		var d := Vector2(p.x - zc.x, p.z - zc.z).length()
+		c = maxf(c, 1.0 - smoothstep(r * 0.7, r, d))
+	return c
+
+## 清霧區的 uniform 只在新增、修改、清空時寫入（_update_gusts 沒有風時會提早 return，不能放那裡）
+func _write_clear_zones() -> void:
+	if mat == null:
+		return
+	var arr := PackedVector4Array()
+	arr.resize(CLEAR_MAX)
+	for i in clear_zones.size():
+		var zc: Vector3 = clear_zones[i].c
+		arr[i] = Vector4(zc.x, zc.y, zc.z, clear_zones[i].r)
+	mat.set_shader_parameter("clear_zone", arr)
+
+## 濃霧主要是距離霧，FogVolume 清不掉：鏡頭在清霧區內時，把距離霧也調淡一些。不動天空參數
+func _update_clear_fog(dt: float, cam: Camera3D) -> void:
+	if env == null:
+		return
+	var target := fog_base
+	if cam and not clear_zones.is_empty():
+		target = fog_base * (1.0 - 0.6 * clear_at(cam.global_position))
+	if fog_cur == target and fog_written == target:
+		return
+	fog_cur = lerpf(fog_cur, target, 1.0 - exp(-2.5 * dt))
+	if absf(fog_cur - target) < fog_base * 0.002:
+		fog_cur = target
+	# 變化超過 0.001 才寫入；到達目標時補寫最後一次（自己記寫過的值，不跟 float32 的屬性比，免得每幀重寫）
+	if absf(fog_cur - fog_written) > 0.001 or (fog_cur == target and fog_written != target):
+		fog_written = fog_cur
+		env.fog_density = fog_cur
 
 func _update_gusts(dt: float) -> void:
 	var had := not gusts.is_empty() or not blasts.is_empty()
@@ -257,6 +327,7 @@ func _process(dt: float) -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam:
 		mat.set_shader_parameter("cam_pos", cam.global_position)
+	_update_clear_fog(dt, cam)
 	if target and motes.visible:
 		motes.global_position = target.global_position + Vector3(0, 2.5, 0)
 	label_t -= dt
