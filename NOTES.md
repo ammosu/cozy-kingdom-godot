@@ -63,3 +63,8 @@
 - **天空**：`godot/shaders/sky_atmos.gdshader`。體積雲在半解析度算，cubemap 只算便宜版。雲的時間要走 `global uniform`（project.godot 的 `cloud_t`）：一般 uniform 或 `TIME` 都會讓環境光每幀重烘。太陽顏色跟 `LIGHT0_DIRECTION` 走，晴天的 `fog_sky_affect` 要壓低，不然 AgX 下的藍天會發白。
 - **雨天**：F 切到第 4 個天氣，或 `FOG=3`。`rain.gd` 的雨絲用高度場碰撞，屋簷和門洞底下才不會淋到雨；雨絲範圍要落在高度場內，超出去會在半空判定成碰撞，出現飄在天上的水圈。
 - **相關筆記**：beach3d-eval 的 `PLAYBOOK.md` 有 Tripo 與 Blender 的其他筆記。
+- **玩家貼牆卡住整個畫面**：道具碰撞直接用 9 萬面的生成模型做三角網格，玩家貼著城門附近的牆時 `move_and_slide` 一步 13–35 ms，物理步驟越積越多，連續卡 1.5 秒以上。改成每個模型只算一次減面形狀（焊接頂點 → `ImporterMesh.generate_lods` 取接近 2000 面的那層），存在 `assets/props/col/`。塔樓、酒館減太多會破洞或差 1 m 以上，用 `COL_TARGET_OVERRIDE` 給比較高的面數；主堡不減。用 `PERF_COLCHECK=1` 檢查。
+- **整片樹林一個 MultiMesh**：包圍盒涵蓋全圖，方向光的 4 層陰影每層都把全部樹葉重畫一次，樹葉投影佔 GPU 6.5 ms。依位置切成 24 m 區塊後降到約 1 ms，畫面不變。草地也切 40 m 區塊並加距離淡出。
+- **陰影貼圖 4096＋100 m**：從 8192／150 m 降下來 GPU 少約 1.8 ms，屋簷與四種天氣的特寫對照沒有看到梳齒；遠於 100 m 的物體沒有陰影。
+- **第一次出現的特效卡一幀**：點燈的光暈與粒子、骷髏預備的閃白，第一次出現時編譯 shader 卡 20–45 ms，`main.gd` 的 `_prewarm` 進場時先畫一次。標準材質的 shader 是同設定共用、參照計數的，預熱用的材質要一直持有（`warm_mats`），釋放了 shader 也跟著被丟掉。
+- **剩下的幀時間**：GPU 約 3.5–5 ms，有物理步驟的幀 CPU 端多 3–5 ms（物理＋算繪的實例更新），p95 約 11–12 ms。加大區塊、換 Jolt 都只差 ±10%，在雜訊內。

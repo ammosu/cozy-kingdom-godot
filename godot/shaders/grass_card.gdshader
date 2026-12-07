@@ -1,7 +1,7 @@
 shader_type spatial;
 // 草叢／花叢卡片：Codex 生成的透明元件貼在交叉面片上。
 // 法線一律朝上（雙面卡片背面不會變黑、整片草光照一致）；根部壓暗接地；成片色差由世界座標低頻雜訊決定。
-render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled;
+render_mode cull_disabled, diffuse_lambert_wrap, specular_disabled, world_vertex_coords;   // 世界座標：位移直接加，不用每個頂點算反矩陣
 
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
 uniform sampler2D patch_noise : filter_linear, repeat_enable;
@@ -22,7 +22,6 @@ varying vec3 wpos;
 
 void vertex() {
 	hgt = 1.0 - UV.y;
-	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vec3 origin = MODEL_MATRIX[3].xyz;
 	float t = time_override >= 0.0 ? time_override : TIME;
 	float inst_h = length(MODEL_MATRIX[1].xyz);   // 擺幅跟草高成比例，矮草才不會晃得比自己還大
@@ -50,9 +49,9 @@ void vertex() {
 			off.y -= k * hh * inst_h * 0.45;
 		}
 	}
-	VERTEX += (inverse(MODEL_MATRIX) * vec4(off, 0.0)).xyz;
-	wpos = w;
-	NORMAL = normalize((inverse(MODEL_MATRIX) * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+	VERTEX += off;
+	wpos = VERTEX;
+	NORMAL = vec3(0.0, 1.0, 0.0);
 }
 
 void fragment() {

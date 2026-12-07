@@ -337,9 +337,99 @@ func place(file: String, p: Vector2, yaw_deg: float, opt: Dictionary) -> Node3D:
 	holder.rotation.y = deg_to_rad(yaw_deg)
 	if opt.get("collide", true):
 		for mi in node.find_children("*", "MeshInstance3D", true, false):
-			(mi as MeshInstance3D).create_trimesh_collision()
+			_add_collision(mi as MeshInstance3D, file)
 	counts[file] = counts.get(file, 0) + 1
 	return holder
+
+## 碰撞：生成模型動輒 9 萬面，直接拿來做三角網格碰撞，玩家貼牆時 move_and_slide 一步就要 13–35 ms，
+## 物理步驟越積越多會整個卡住。改成每個模型只算一次減面後的形狀（約 1–2 千面），同一個模型共用；
+## 算好的形狀存在 res://assets/props/col/，之後直接讀檔，不拖慢啟動。
+const COL_DIR := "res://assets/props/col"
+const COL_TARGET_TRIS := 2000
+const COL_KEEP_TRIS := 4000   # 原本就在這以下的不減面
+# 減到 2000 面時射線比對誤差太大（塔樓破洞、酒館與主堡外形差 0.7–1.5 m）的模型，給比較高的面數；0＝不減面（主堡的 LOD 減不出夠準的層級，只有一座）
+const COL_TARGET_OVERRIDE := {"ck_inn": 12000, "ck_keep": 0, "ck_tower": 12000}
+var col_shapes := {}
+
+func _add_collision(mi: MeshInstance3D, file: String) -> void:
+	var key := "%s_%s" % [file, mi.name]
+	if not col_shapes.has(key):
+		col_shapes[key] = _load_or_build_shape(mi.mesh, key)
+	var body := StaticBody3D.new()
+	body.name = mi.name + "_col"
+	var cs := CollisionShape3D.new()
+	cs.shape = col_shapes[key]
+	body.add_child(cs)
+	mi.add_child(body)
+
+func _load_or_build_shape(mesh: Mesh, key: String) -> Shape3D:
+	var path := "%s/%s.res" % [COL_DIR, key.validate_filename()]
+	if ResourceLoader.exists(path):
+		return load(path)
+	var shape := simplify_shape(mesh, COL_TARGET_OVERRIDE.get(key.get_slice("_", 0) + "_" + key.get_slice("_", 1), COL_TARGET_TRIS))
+	if OS.has_feature("editor"):
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(COL_DIR))
+		ResourceSaver.save(shape, path)
+	return shape
+
+## 依位置焊接頂點（去掉 UV／法線接縫，減面才減得下去），再用 meshoptimizer 產生 LOD，取最接近目標面數的那一層
+static func simplify_shape(mesh: Mesh, target_tris: int) -> ConcavePolygonShape3D:
+	var verts := PackedVector3Array()
+	var idx := PackedInt32Array()
+	var weld := {}
+	for s in mesh.get_surface_count():
+		var arr := mesh.surface_get_arrays(s)
+		var sv: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var si: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+		if si.is_empty():
+			si.resize(sv.size())
+			for i in sv.size():
+				si[i] = i
+		var remap := PackedInt32Array()
+		remap.resize(sv.size())
+		for i in sv.size():
+			var v := sv[i]
+			var k := Vector3i(roundi(v.x * 1000.0), roundi(v.y * 1000.0), roundi(v.z * 1000.0))
+			var j: int = weld.get(k, -1)
+			if j < 0:
+				j = verts.size()
+				weld[k] = j
+				verts.append(v)
+			remap[i] = j
+		for i in si:
+			idx.append(remap[i])
+	var faces := PackedVector3Array()
+	var best := idx
+	# 原本就不多面的保留原樣；其餘取面數最接近目標的那層 LOD（LOD 由多到少排列，減不下去時會停在某層）
+	if target_tris > 0 and idx.size() / 3 > COL_KEEP_TRIS:
+		var arrays := []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = verts
+		arrays[Mesh.ARRAY_INDEX] = idx
+		var nrm := PackedVector3Array()
+		nrm.resize(verts.size())
+		arrays[Mesh.ARRAY_NORMAL] = nrm
+		var im := ImporterMesh.new()
+		im.add_surface(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		im.generate_lods(180.0, 180.0, [])
+		var best_err := absf(log(float(idx.size() / 3) / target_tris))
+		for l in im.get_surface_lod_count(0):
+			var li := im.get_surface_lod_indices(0, l)
+			var n := li.size() / 3
+			if n < 12:
+				continue
+			var err := absf(log(float(n) / target_tris))
+			if err < best_err:
+				best_err = err
+				best = li
+	print("collision simplified %d -> %d tris" % [idx.size() / 3, best.size() / 3])
+	faces.resize(best.size())
+	for i in best.size():
+		faces[i] = verts[best[i]]
+	var shape := ConcavePolygonShape3D.new()
+	shape.backface_collision = true
+	shape.set_faces(faces)
+	return shape
 
 func _aabb(root: Node3D) -> AABB:
 	var box := AABB()

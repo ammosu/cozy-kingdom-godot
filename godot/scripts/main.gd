@@ -18,6 +18,7 @@ var puddle_tex: NoiseTexture2D
 var lamps: Node3D
 var progress: Node
 var hud: CanvasLayer
+var warm_mats: Array = []
 var showcase := OS.get_environment("DEMO") != "" or OS.get_environment("REEL") != "" or OS.get_environment("SHOT") != ""
 var legacy := showcase or OS.get_environment("SELFTEST") != ""
 var loop_env := OS.get_environment("LOOP")      # "1" 強制開、"0" 強制關、空字串＝依模式
@@ -60,6 +61,10 @@ func _ready() -> void:
 			t.run_loop_only($Actors, nature)
 		else:
 			t.run($Actors, nature)
+	if OS.get_environment("PERF") != "":
+		var pp: Node = load("res://scripts/perf_probe.gd").new()
+		add_child(pp)
+		pp.run($Actors)
 	if OS.get_environment("REEL") != "":
 		var r: Node = load("res://scripts/demo_reel.gd").new()
 		add_child(r)
@@ -128,7 +133,7 @@ func _build_environment() -> void:
 	sun.light_energy = 2.2
 	sun.rotation_degrees = Vector3(-38, -35, 0)
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 150.0
+	sun.directional_shadow_max_distance = 100.0   # 配合 4096 陰影貼圖：近處密度跟原本 8192／150 m 差不多，GPU 少約 1.8 ms
 	sun.directional_shadow_split_1 = 0.05
 	sun.directional_shadow_split_2 = 0.16
 	sun.directional_shadow_split_3 = 0.42
@@ -404,7 +409,9 @@ func _setup_loop() -> void:
 	add_child(progress)
 	if OS.get_environment("SELFTEST") != "":
 		progress.save_path = "user://selftest_save.json"
-	progress.persist = combat_on
+	if OS.get_environment("PERF") != "":
+		progress.save_path = "user://perf_save.json"   # 效能探針不可讀寫正式存檔
+	progress.persist = combat_on and OS.get_environment("PERF") == ""
 	progress.weather_enabled = combat_on and OS.get_environment("FOG") == ""
 	progress.manage_mouse = combat_on
 	progress.setup(a, lamps, fog, $Props, layout)
@@ -415,6 +422,57 @@ func _setup_loop() -> void:
 	add_child(hud)
 	hud.setup(a, lamps, progress)
 	hud.visible = combat_on
+	if world_on:
+		_prewarm(a)
+
+## 預熱：點燈的光暈與光點粒子、受擊閃白，第一次出現時要臨時編譯 shader，曾讓點燈那一幀卡 44 ms。
+## 進場時在鏡頭前放一份極小的，畫幾幀讓 shader 編好再移除
+func _prewarm(a: Node3D) -> void:
+	var holder := Node3D.new()
+	holder.name = "Prewarm"
+	add_child(holder)
+	var q := QuadMesh.new()
+	q.size = Vector2.ONE * 0.001
+	var halo := MeshInstance3D.new()
+	halo.mesh = q
+	halo.material_override = lamps._halo_material()
+	holder.add_child(halo)
+	var flash := MeshInstance3D.new()
+	flash.mesh = q
+	var fm := StandardMaterial3D.new()   # 跟 actors._ensure_flash 同一組設定
+	fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	fm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	flash.material_overlay = fm
+	holder.add_child(flash)
+	warm_mats.append(fm)   # 要一直持有：同設定的標準材質共用一份 shader，最後一份材質釋放時 shader 也會被丟掉
+	# fx 的粒子與劍光拖尾：平常是空的不會畫，第一次出招才編譯，曾讓第一刀卡 26–36 ms
+	var mats := []
+	for g in a.fx.find_children("*", "GeometryInstance3D", true, false):
+		if g.material_override:
+			mats.append(g.material_override)
+		if g is MultiMeshInstance3D and g.multimesh and g.multimesh.mesh:
+			var mm_mesh: Mesh = g.multimesh.mesh
+			for si in mm_mesh.get_surface_count():
+				if mm_mesh.surface_get_material(si):
+					mats.append(mm_mesh.surface_get_material(si))
+			if mm_mesh is PrimitiveMesh and (mm_mesh as PrimitiveMesh).material:
+				mats.append((mm_mesh as PrimitiveMesh).material)
+	for mat in mats:
+		var mi := MeshInstance3D.new()
+		mi.mesh = q
+		mi.material_override = mat
+		holder.add_child(mi)
+	var motes: GPUParticles3D = lamps._make_motes()
+	motes.preprocess = 0.0
+	motes.scale = Vector3.ONE * 0.001
+	holder.add_child(motes)
+	for i in 8:
+		await get_tree().process_frame
+		var cam := get_viewport().get_camera_3d()
+		if cam:
+			holder.global_transform = cam.global_transform.translated_local(Vector3(0, 0, -0.5))
+	holder.queue_free()
 
 # ---------- 截圖 ----------
 func _vec(s: String) -> Vector3:

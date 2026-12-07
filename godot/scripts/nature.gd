@@ -79,27 +79,36 @@ func _parts(file: String) -> Dictionary:
 	scene.free()
 	return out
 
+const TREE_TILE := 24.0
+
 func _multimesh(mesh: Mesh, mat: Material, xs: Array, shadow: bool, vis_end: float) -> void:
 	if xs.is_empty():
 		return
 	var m := mesh.duplicate() as Mesh
 	for i in m.get_surface_count():
 		m.surface_set_material(i, mat)
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = m
-	mm.instance_count = xs.size()
-	for i in xs.size():
-		mm.set_instance_transform(i, xs[i])
-	var mmi := MultiMeshInstance3D.new()
-	mmi.multimesh = mm
-	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mmi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-	if vis_end > 0:
-		mmi.visibility_range_end = vis_end
-		mmi.visibility_range_end_margin = 10.0
-		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
-	add_child(mmi)
+	# 依位置切塊：整片樹林放在同一個 MultiMesh 時包圍盒涵蓋全圖，陰影的每一層都要把所有樹葉重畫一次
+	# （樹葉投影曾佔 GPU 6.5 ms）。切塊後每層陰影只畫自己範圍內的樹
+	var tiles := {}
+	for xf: Transform3D in xs:
+		tiles.get_or_add(Vector2i(floori(xf.origin.x / TREE_TILE), floori(xf.origin.z / TREE_TILE)), []).append(xf)
+	for tile in tiles:
+		var txs: Array = tiles[tile]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = m
+		mm.instance_count = txs.size()
+		for i in txs.size():
+			mm.set_instance_transform(i, txs[i])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+		if vis_end > 0:
+			mmi.visibility_range_end = vis_end
+			mmi.visibility_range_end_margin = 10.0
+			mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+		add_child(mmi)
 
 func _plant(groups: Dictionary, shadow: bool, vis_end := 0.0) -> void:
 	for file in groups:
@@ -252,6 +261,11 @@ const COVER := {
 	"fern": [Vector2(0.5, 0.85), Vector2.ZERO],
 }
 var cover_mats: Array[ShaderMaterial] = []
+const COVER_TILE := 40.0
+# 每類草從多遠開始淡出（到區塊中心的距離）；矮的花草遠看本來就看不出來
+const COVER_VIS := {"grass_clump": 95.0, "grass_tall": 115.0, "fern": 85.0,
+	"flowers_daisy": 75.0, "flowers_poppy": 85.0, "flowers_lavender": 85.0, "flowers_buttercup": 75.0}
+const COVER_VIS_MARGIN := 15.0
 # 砍草：全部草叢依 2 m 格子索引，id = 種類 << 24 | 第幾叢；被砍的記在 cover_cut，時間到慢慢長回來
 const CUT_CELL := 2.0
 const REGROW_WAIT := 25.0
@@ -409,22 +423,33 @@ func plant_ground_cover(main: Node) -> void:
 		cover_mats.append(mat)
 		var mesh := _card_mesh(meta[kind], 2 if kind.begins_with("flowers") or kind == "fern" else 3)
 		mesh.surface_set_material(0, mat)
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.use_colors = true
-		mm.mesh = mesh
-		mm.instance_count = xs.size()
-		var kind_id := cover_mms.size() << 24
-		cover_mms.append(mm)
-		cover_flower.append(kind.begins_with("flowers"))
-		for i in xs.size():
-			var xf: Transform3D = xs[i][0]
-			mm.set_instance_transform(i, xf)
-			mm.set_instance_color(i, xs[i][1])
-			cover_cells.get_or_add(_cut_cell(xf.origin.x, xf.origin.z), []).append(kind_id | i)
-		var mmi := MultiMeshInstance3D.new()
-		mmi.multimesh = mm
-		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mmi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-		add_child(mmi)
+		# 切成 COVER_TILE 見方的區塊：鏡頭背後的區塊會被剔除，遠處的區塊淡出不畫
+		var tiles := {}
+		for x in xs:
+			var o: Vector3 = x[0].origin
+			tiles.get_or_add(Vector2i(floori(o.x / COVER_TILE), floori(o.z / COVER_TILE)), []).append(x)
+		var vis_end: float = COVER_VIS.get(kind, 90.0)
+		for tile in tiles:
+			var txs: Array = tiles[tile]
+			var mm := MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.use_colors = true
+			mm.mesh = mesh
+			mm.instance_count = txs.size()
+			var kind_id := cover_mms.size() << 24
+			cover_mms.append(mm)
+			cover_flower.append(kind.begins_with("flowers"))
+			for i in txs.size():
+				var xf: Transform3D = txs[i][0]
+				mm.set_instance_transform(i, xf)
+				mm.set_instance_color(i, txs[i][1])
+				cover_cells.get_or_add(_cut_cell(xf.origin.x, xf.origin.z), []).append(kind_id | i)
+			var mmi := MultiMeshInstance3D.new()
+			mmi.multimesh = mm
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mmi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+			mmi.visibility_range_end = vis_end
+			mmi.visibility_range_end_margin = COVER_VIS_MARGIN
+			mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+			add_child(mmi)
 	print("ground cover: ", ", ".join(summary))
