@@ -110,6 +110,8 @@ const SHEATHE_AFTER := 2.5
 const CAM_MIN := 2.0
 const CAM_MAX := 9.0
 const CAM_STEP := 0.8
+var rmb_look := false   # 右鍵按住中
+const TP_PITCH_MIN := -0.6   # 第三人稱最多往下看約 34°，避免變成俯視
 const ASSIST_R := 4.0                 # 出招輕度瞄準：這個距離內的骷髏
 const ASSIST_ANG := 0.785398          # 跟出招方向夾角在這之內才修正
 const PUSH_R := 0.75        # 玩家和村民的軟碰撞半徑（兩人圓心距）
@@ -280,8 +282,7 @@ func _make_player() -> void:
 	spring.add_child(camera)
 	if OS.get_environment("SHOT") == "":
 		camera.make_current()
-		if not demo and OS.get_environment("SELFTEST") == "" and OS.get_environment("REEL") == "":
-			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		# 預設不抓游標：右鍵拖曳轉視角；Esc 切成移動滑鼠就轉的模式（遠端桌面下該模式無效）
 
 
 # ---------- 武器 ----------
@@ -723,10 +724,11 @@ func _npc_spring(d: Dictionary, dt: float, spring_k := 42.0) -> void:
 
 
 func _unhandled_input(e: InputEvent) -> void:
+	# 按住右鍵拖曳轉視角。不抓游標，遠端桌面只送絕對位置，抓住游標會收不到移動量
+	if e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_RIGHT:
+		rmb_look = e.pressed
 	if e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT:
-		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
-			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED    # 視窗放開滑鼠後，點一下回到遊戲
-		elif not mounted:
+		if not mounted:
 			if _can_plunge():
 				_start_plunge(_attack_facing())
 			elif plunge != 0:
@@ -735,9 +737,9 @@ func _unhandled_input(e: InputEvent) -> void:
 				_start_attack(0, _attack_facing())
 			elif attack_t > 0.3:
 				attack_queued = true
-	if e is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+	if e is InputEventMouseMotion and (Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or rmb_look):
 		yaw -= e.relative.x * 0.004
-		pitch = clamp(pitch - e.relative.y * 0.003, -1.2, 1.2 if first_person else 0.4)
+		pitch = clamp(pitch - e.relative.y * 0.003, -1.2 if first_person else TP_PITCH_MIN, 1.2 if first_person else 0.4)
 	if e is InputEventMouseButton and e.pressed:
 		if e.button_index == MOUSE_BUTTON_WHEEL_UP:
 			if cam_dist <= CAM_MIN + 0.01:
@@ -762,7 +764,7 @@ func _unhandled_input(e: InputEvent) -> void:
 func _set_first_person(on: bool) -> void:
 	first_person = on
 	if not on:
-		pitch = minf(pitch, 0.4)
+		pitch = clampf(pitch, TP_PITCH_MIN, 0.4)
 
 
 ## 第一人稱時身體只留影子，低頭還看得到自己的影子

@@ -18,7 +18,7 @@ SELFTEST=1 godot --path godot --windowed --resolution 1600x900   # 自我測試�
 - 自我測試（`godot/scripts/selftest.gd`）實際跑物理與遊戲邏輯：門洞、撞牆、連擊、小光靈、天氣等，最後印 `SELFTEST done fails=N`，要 0 才算過。畫面效果仍靠截圖驗證。截圖、錄影、自我測試都會短暫在桌面開視窗。
 - 常用環境變數：`FOG=0..3` 指定天氣（3 是雨天）、`WISP=0` 關小光靈、`KINGDOM=proc` 程序化王國、`OLD_GRASS=1` 舊草、`LOOP=0/1` 強制關／開巡夜玩法（DEMO／REEL／SHOT／SELFTEST 預設關，`SELFTEST=loop` 只跑新玩法測試）。自我測試用 `xvfb-run -a -s "-screen 0 1600x900x24"` 包起來跑，約 2 分鐘，開實體視窗會慢很多。
 - 錄影：`REEL=1` 錄分段展示版（`demo_reel.gd` 的 `reel`），`REEL=interact`、`REEL=wisp` 是互動與小光靈的測試片。用 `tools/contact.sh video/x.mp4 1.0` 出縮圖總表檢查。
-- 操作：WASD、Shift 跑、Space 跳、左鍵攻擊（空中是下劈；朝方向鍵方向出招，沒按維持面向，前方 45°、4 m 內有骷髏會自動轉向）、滾輪縮放鏡頭（拉到最近再滾進第一人稱）、V 切第一人稱、R 麋鹿、F 切天氣、E 點燈／開升級選單（1、2 購買）、Esc 放開滑鼠。
+- 操作：WASD、Shift 跑、Space 跳、左鍵攻擊（空中是下劈；朝方向鍵方向出招，沒按維持面向，前方 45°、4 m 內有骷髏會自動轉向）、按住右鍵拖曳轉視角（預設不鎖滑鼠：遠端桌面只送絕對位置，鎖定後收不到移動量；第三人稱最多往下 34°）、滾輪縮放鏡頭（拉到最近再滾進第一人稱）、V 切第一人稱、R 麋鹿、F 切天氣、E 點燈／開升級選單（1、2 購買）、Esc 切換滑鼠鎖定（鎖定時移動滑鼠就轉視角）。
 - 效能探針（`godot/scripts/perf_probe.gd`）：`PERF=1` 跑固定路線（跑步＋揮劍）、`PERF=1 PERF_SPOTS=1` 五個定點、`PERF=1 PERF_COMBAT=1` 營地戰鬥＋點燈＋被打倒、`PERF=1 PERF_COLCHECK=1` 比對道具原始與減面碰撞。`PERF_OFF=shadow,cover,trees,…` 逐項關特效。要開實體視窗跑（xvfb 量不準），探針用獨立存檔，不碰正式存檔。
 - 道具碰撞是減面後的形狀，快取在 `godot/assets/props/col/`（依檔名）；更換某個 glb 後要刪掉它對應的 `.res`，下次啟動會重新產生。
 - 看效能要給 900 幀，前面幾百幀還在編譯 shader，數字會偏低（曾量到 51 fps，實際 146）。
