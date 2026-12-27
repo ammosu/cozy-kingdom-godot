@@ -17,3 +17,7 @@
 ## KayKit Character Pack: Skeletons 1.0
 
 骷髏角色與刀取自 [KayKit Skeletons](https://kaylousberg.itch.io/kaykit-skeletons)，作者 Kay Lousberg，授權 CC0（不需標註）。檔案在 `godot/assets/chars/kaykit/`，內含原始授權檔。
+
+## 麵包店
+
+遊戲內的 ck_bakery.glb 改用依專案四視圖以 Blender 程式重建的模型，含自製圖集、環境遮蔽貼圖與分件碰撞。原本的單網格碰撞不再適用。
